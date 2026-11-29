@@ -16,7 +16,8 @@ are negative polarity).
         trip powers off its whole detector (mesh and drift), as detector-off does
     hv_lab.py ramp-down [--rdw 10]
 
-Targets: the operating point of /local/p2/p2-setups/lab_saclay_2026.yaml (run on 3-5 Nov 2026),
+Targets: the operating point of /local/p2/p2-setups/lab_saclay_2026.yaml (run on 3-5 Nov 2026)
+(or env HV_LAB_TARGETS, see TARGET_ENV below),
 the low end of what was run. ramp-up stops and ramps everything down if a channel trips or a
 current stays above --i-max uA (median over the hold) at any stage.
 """
@@ -43,6 +44,40 @@ TARGETS = {
     'NHR:0': ('P2_MID_Mesh', 430.0),
     'NHR:1': ('P2_MID_Drift', 730.0),
 }
+# Other operating points (e.g. the drift-field test of 29 Nov 2026: drift = mesh + 400 V) without
+# editing this file: HV_LAB_TARGETS='{"P2_IN_Drift": 820, "P2_MID_Drift": 830, "P2_OUT_Drift": 830}'
+# (label -> V; labels not given keep the value above). Every command reads it (ramp-up, check-on,
+# guard re-ramps), so export it once for the whole sequence. Checked: mesh <= 500, drift <= 1000,
+# drift >= mesh of the same detector (the lab ceilings; banco checks its own limits again).
+TARGET_ENV = 'HV_LAB_TARGETS'
+CEILING_V = {'Mesh': 500.0, 'Drift': 1000.0}
+
+
+def apply_target_override(targets, text):
+    """targets with the {label: V} JSON text applied; ValueError on an unknown label or a bad value."""
+    over = json.loads(text)
+    if not isinstance(over, dict):
+        raise ValueError('%s must be a JSON object {label: volts}' % TARGET_ENV)
+    by_label = {label: hw for hw, (label, _) in targets.items()}
+    out = dict(targets)
+    for label, v in over.items():
+        if label not in by_label:
+            raise ValueError('%s: unknown channel %r (known: %s)' % (TARGET_ENV, label, sorted(by_label)))
+        v = float(v)
+        role = label.rsplit('_', 1)[1]
+        if not 0 < v <= CEILING_V[role]:
+            raise ValueError('%s: %s %.1f V outside (0, %.0f] V' % (TARGET_ENV, label, v, CEILING_V[role]))
+        out[by_label[label]] = (label, v)
+    for det in {label.rsplit('_', 1)[0] for _, (label, _) in out.items()}:
+        v = {label.rsplit('_', 1)[1]: val for label, val in out.values() if label.rsplit('_', 1)[0] == det}
+        if v['Drift'] < v['Mesh']:
+            raise ValueError('%s: %s drift %.1f V below its mesh %.1f V' % (TARGET_ENV, det, v['Drift'], v['Mesh']))
+    return out
+
+
+if os.environ.get(TARGET_ENV):
+    TARGETS = apply_target_override(TARGETS, os.environ[TARGET_ENV])
+
 TOL_V = 3.0
 BAD_WORDS = ('trip', 'ovc', 'ovv', 'unv', 'ilim', 'kill', 'maxv', 'disabled', 'error', 'fail')
 
@@ -482,6 +517,8 @@ def main():
     a = ap.parse_args()
     os.makedirs(LOGDIR, exist_ok=True)
     LOGF = open(os.path.join(LOGDIR, 'hv_lab.log'), 'a')
+    if os.environ.get(TARGET_ENV) and a.cmd != 'state':
+        log('%s targets (%s): %s' % (a.cmd, TARGET_ENV, ', '.join('%s %.0f' % lv for lv in TARGETS.values())))
     if a.cmd == 'state':
         ch, err = state()
         for hw, c in ch.items():
