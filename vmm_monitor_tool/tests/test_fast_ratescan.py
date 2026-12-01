@@ -64,3 +64,25 @@ def test_fitpoints_recovers_sigma(tmp_path):
     assert abs(ch['0']['fixed']['sigma_mV'] - sigma) < 0.1 and ch['0']['quality'] == 'ok'
     assert ch['1']['masked_from_offset'] == -5
     assert all(d >= 20.0 + -4 * k - 1e-6 for d, _ in ch['1']['points'])
+
+
+SIX = ('P2_IN_Drift', 'P2_IN_Mesh', 'P2_MID_Drift', 'P2_MID_Mesh', 'P2_OUT_Drift', 'P2_OUT_Mesh')
+
+
+def test_hv_problem_calibration_voltage():
+    at = {k: 200.0 for k in SIX}
+    assert FR.hv_problem(at, 200.0) is None
+    assert FR.hv_problem({**at, 'P2_MID_Mesh': 196.0}, 200.0) is None          # within 5 V
+    assert 'P2_OUT_Mesh' in FR.hv_problem({**at, 'P2_OUT_Mesh': 150.0}, 200.0)  # sagging channel
+    assert 'not at 200' in FR.hv_problem({k: 0.3 for k in SIX}, 200.0)         # still off
+    assert FR.hv_problem({k: -200.0 for k in SIX}, 200.0) is None               # sign does not matter
+    assert 'only 5' in FR.hv_problem({k: 200.0 for k in SIX[:5]}, 200.0)       # a channel missing
+
+
+def test_hv_problem_hv_off_mode():
+    assert FR.hv_problem({k: 0.4 for k in SIX}, 0) is None
+    assert 'HV is ON' in FR.hv_problem({**{k: 0.4 for k in SIX}, 'P2_IN_Mesh': 420.0}, 0)
+
+
+def test_default_calibration_hv_is_200():
+    assert FR.CALIB_HV_V == 200.0 and FR.HV['target'] == 200.0
