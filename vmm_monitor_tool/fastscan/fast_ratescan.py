@@ -125,6 +125,23 @@ def point_file(start_ext, ref_sdt, offset, chips, masked, left, leave_by=40):
     return ext, sdt
 
 
+def bad_chip_states(hits, live_s, chips, min_channels=16, min_khz=20.0):
+    """Chips in the bad power-up state of 1 Dec 2026: a few channels very hot, the rest silent (chip 4 after LV on:
+    7 channels at 0.1-2 MHz in total, 57 counting nothing, normal monitor baselines, survived the warm reset; gone
+    after an LV power cycle). In a reference capture (all chips 6 DAC counts below the trimmed file) a chip with fewer
+    than min_channels counting AND more than min_khz in total is in that state (a quiet chip such as chip 6, whose
+    threshold is far above the baseline, counts few channels at ~0 kHz and is not flagged). Returns {chip: reason}."""
+    out = {}
+    live = live_s or 1e-9
+    for c in chips:
+        h = hits.get(str(c), {})
+        n = sum(1 for v in h.values() if v > 0)
+        khz = sum(h.values()) / live / 1e3
+        if n < min_channels and khz > min_khz:
+            out[c] = '%d channels counting, %.0f kHz in total' % (n, khz)
+    return out
+
+
 def hv_problem(readback, target, tol=HV_TOL_V, n_expected=6):
     """Why the HV readback {label: V} is not the calibration condition (None if it is).
     target 0: every channel below HV_MAX_V; target > 0: every channel within tol of target."""
@@ -419,6 +436,8 @@ def main():
                     help='detector HV during the scan, all six channels (V, default %.0f); 0 = HV off' % CALIB_HV_V)
     ap.add_argument('--hv-tol', type=float, default=HV_TOL_V, help='allowed readback deviation (V)')
     ap.add_argument('--hv-leave', action='store_true', help='leave the HV at --hv at the end (default: ramp down)')
+    ap.add_argument('--allow-bad-chips', action='store_true',
+                    help='scan even if the start reference shows a chip with a few hot channels and the rest silent')
     ap.add_argument('--dry-run', action='store_true')
     a = ap.parse_args()
     HV.update(target=a.hv, tol=a.hv_tol)
@@ -482,7 +501,13 @@ def main():
         if not a.no_refs:
             make_ref2(start_ext, chips)
             for name in (REF1, REF2):
-                probe(name, a.ref_seconds, os.path.join(out, 'ref_start'), a.max_mb)
+                res = probe(name, a.ref_seconds, os.path.join(out, 'ref_start'), a.max_mb)
+            bad = bad_chip_states(res['hits'], res['live_s'], chips)
+            if bad and not a.allow_bad_chips:
+                raise Abort('chip(s) in the bad power-up state (a few hot channels, the rest silent): %s -- power-cycle '
+                            'the LV and start again (--allow-bad-chips to scan anyway)' % bad)
+            if bad:
+                log('WARNING bad chip state, scanning anyway (--allow-bad-chips): %s' % bad)
         if not a.no_maps:
             check_hv()
             monitor_map(START, os.path.join(out, 'map_start.json'), os.path.join(out, 'mapwork'), START)
