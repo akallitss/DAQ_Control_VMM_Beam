@@ -69,6 +69,8 @@ RESTORE = PFX + 'safe_m9c16to21_m4c36to41_h0open_adwk2_Km18_i5.txt'
 HV_MAX_V = 5.0          # --hv 0: every channel must read below this
 CALIB_HV_V = 200.0      # default calibration voltage, all six channels (user, 1 Dec 2026)
 HV_TOL_V = 5.0
+HV_RESIDUAL_V = 30.0    # --hv 0: a readback below this (and above HV_MAX_V) is a decaying residual: wait for it
+HV_DECAY_WAIT_S = 900
 N_HYB = 10
 HV = {'target': CALIB_HV_V, 'tol': HV_TOL_V}    # set from the arguments in main()
 
@@ -447,6 +449,17 @@ def main():
                 log('ABORT before the scan: %s' % e)
                 log('ALLDONE status: aborted before the scan (%s) | %s' % (e, hv_down(oper)))
                 return
+    if a.hv <= 0:
+        # 1 Dec: right after a ramp-down the iseg NHR (P2_MID) still reads ~10 V and decays for minutes; wait for a
+        # residual below HV_RESIDUAL_V to fall under HV_MAX_V instead of aborting (real HV is refused at once)
+        t_end = time.time() + HV_DECAY_WAIT_S
+        while True:
+            v0 = hv_now()
+            top = max(abs(x) for x in v0.values())
+            if top <= HV_MAX_V or top > HV_RESIDUAL_V or time.time() > t_end:
+                break
+            log('HV residual %.1f V (decaying after a ramp-down): waiting' % top)
+            time.sleep(30)
     log('HV %s' % check_hv())
     log('GUI selection before: %s' % NP.gui('/chip_config/status').get('selected'))
     log('links before: %s' % links())
