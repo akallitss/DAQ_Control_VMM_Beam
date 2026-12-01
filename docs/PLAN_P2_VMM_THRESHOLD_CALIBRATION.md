@@ -111,6 +111,10 @@ p2-vmm-threshold-calibration/
   One-line fix if the old scripts are needed before the package exists.
 - **Missing:** `~/trim_work/out/sdtcal.json`, `~/trim_work/out/trimcurve_ch5_40.json` → re-measure
   (`vmm_monitor_scan.py sdtcal` / `trimcurve`, minutes) or fetch from the 23 Nov EOS machine backup.
+- **Parallel work on 1 Dec (another session, commits b253741..e93b010):** `fast_ratescan.py` got `--hv` (calibration
+  with the detectors biased, default 200 V on all six channels, ramped via hv_lab, checked at every point, `--hv 0` =
+  HV-off scan) and `fastscan/compare_fits.py` (fit-vs-fit comparison per chip, layout before/after 24 Nov). The port
+  must include these; `MONITOR_BIN` there is still the old `~/trim_work/build` path.
 - Chip ↔ detector since 24 Nov: VMM 2–7 = P2_IN, 8–13 = P2_OUT, 14–19 = P2_MID. HV-on calibrations made before
   that do not carry over.
 
