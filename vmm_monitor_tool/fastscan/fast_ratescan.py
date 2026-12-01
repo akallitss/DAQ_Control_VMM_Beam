@@ -38,6 +38,7 @@ no drift field and no gas gain, so no muon signals or discharges in the noise ra
 """
 
 import argparse
+import getpass
 import json
 import os
 import re
@@ -64,7 +65,9 @@ PFX = 'p2b-config-cern-ext_gain4.5_peaktime200_opt_cosmic_'
 START = PFX + 'trimmed_Km18_v1.txt'
 REF1 = PFX + 'step1_c2c3_ratescan_sdtm6.txt'
 REF2 = PFX + 'fastscan_trimmed_v1_sdtm6.txt'
-RECOVER = PFX + 'fastscan_recover.txt'
+# one recovery file per user: config_ext is shared (basketp2) and a file another user left there may not be writable
+# for us (1 Dec: the plain fastscan_recover.txt copied by boon on 24 Nov stopped the HV-off scan at its first empty capture)
+RECOVER = PFX + 'fastscan_recover_%s.txt' % getpass.getuser()
 RESTORE = PFX + 'safe_m9c16to21_m4c36to41_h0open_adwk2_Km18_i5.txt'
 HV_MAX_V = 5.0          # --hv 0: every channel must read below this
 CALIB_HV_V = 200.0      # default calibration voltage, all six channels (user, 1 Dec 2026)
@@ -432,6 +435,12 @@ def main():
                                                                                      a.seconds, vars(a)))
     if NP.daq_run_active() or NP.capture_active():
         raise SystemExit('a DAQ run or a capture is active: not touching anything')
+    rec = os.path.join(EXT_DIR, RECOVER)
+    try:                                  # the recovery file is written mid-scan: fail now, not at point N
+        with open(rec, 'a'):
+            pass
+    except OSError as e:
+        raise SystemExit('cannot write the recovery file %s (%s): not starting' % (rec, e))
     oper = None
     if a.hv > 0:
         v0 = hv_now()
