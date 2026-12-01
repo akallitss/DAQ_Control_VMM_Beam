@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Fast noise rate scan of all detector chips together (HV off, no DAQ run).
+"""Fast noise rate scan of all detector chips together (detector HV at the calibration voltage, no DAQ run).
 
 Design: docs/HANDOFF_FAST_RATESCAN.md section 4. One full configure (GUI apply) at the
 start, then every scan point is set by writing ONLY the VMM registers
@@ -21,10 +21,19 @@ which takes ~4 s instead of ~12 s and leaves the links at 4.
     end   : the two reference captures again, monitor map again, GUI apply of --restore.
 
 Never starts a DAQ run (a lab run sets the Run HV on the supplies); acquisition on/off and
-dumpcap are done here, as in noise_probe.py. Stops (and restores the chips) if the HV
-reads above 5 V.
+dumpcap are done here, as in noise_probe.py.
 
-    fast_ratescan.py --out-dir ~/trim_work/out/fastscan_20261116 [--chips 2-19] [--top 4 --bottom -24]
+HV (user, 1 Dec 2026): calibrate with the detectors biased - the noise each channel sees depends
+on it (29 Nov pedestal run: all six channels at 200 V raised the pdo noise sigma 2.97 -> 4.45 ADC
+while the pedestal moved +0.2 ADC). Default --hv 200: the tool ramps ALL SIX channels (mesh and
+drift) to 200 V through hv_lab.py (banco API, staged, current limit), checks every channel stays
+within --hv-tol of it at every point (else stops and restores), and at the end ramps down and puts
+the banco setpoints back to the operating values (--hv-leave keeps the HV up). Mesh = drift = 200 V:
+no drift field and no gas gain, so no muon signals or discharges in the noise rates.
+--hv 0 = the 16 Nov condition (HV off, checked < 5 V, never touched).
+
+    fast_ratescan.py --out-dir ~/trim_work/out/fastscan_20261201_hv200 [--hv 200] [--chips 2-19] [--top 4 --bottom -24]
+    fast_ratescan.py --out-dir ~/trim_work/out/fastscan_20261201_hv0 --hv 0     # like 16 Nov
     fast_ratescan.py --dry-run --out-dir /tmp/x        # no hardware: print what two points change
 """
 
@@ -57,8 +66,11 @@ REF1 = PFX + 'step1_c2c3_ratescan_sdtm6.txt'
 REF2 = PFX + 'fastscan_trimmed_v1_sdtm6.txt'
 RECOVER = PFX + 'fastscan_recover.txt'
 RESTORE = PFX + 'safe_m9c16to21_m4c36to41_h0open_adwk2_Km18_i5.txt'
-HV_MAX_V = 5.0
+HV_MAX_V = 5.0          # --hv 0: every channel must read below this
+CALIB_HV_V = 200.0      # default calibration voltage, all six channels (user, 1 Dec 2026)
+HV_TOL_V = 5.0
 N_HYB = 10
+HV = {'target': CALIB_HV_V, 'tol': HV_TOL_V}    # set from the arguments in main()
 
 LOGF = None
 
@@ -108,6 +120,18 @@ def point_file(start_ext, ref_sdt, offset, chips, masked, left, leave_by=40):
     return ext, sdt
 
 
+def hv_problem(readback, target, tol=HV_TOL_V, n_expected=6):
+    """Why the HV readback {label: V} is not the calibration condition (None if it is).
+    target 0: every channel below HV_MAX_V; target > 0: every channel within tol of target."""
+    if len(readback) < n_expected:
+        return 'only %d of %d HV channels read back (%s)' % (len(readback), n_expected, readback)
+    if target <= 0:
+        on = {k: v for k, v in readback.items() if abs(v) > HV_MAX_V}
+        return 'HV is ON (%s), the scan asks for HV off' % on if on else None
+    off = {k: v for k, v in readback.items() if abs(abs(v) - target) > tol}
+    return 'HV not at %.0f +- %.0f V: %s' % (target, tol, off) if off else None
+
+
 # ------------------------------------------------------------------------ hardware --
 def hv_now():
     with urllib.request.urlopen(NP.GUI + '/hv_data_live', timeout=15) as r:
@@ -117,9 +141,58 @@ def hv_now():
 
 def check_hv():
     v = hv_now()
-    if max(v.values()) > HV_MAX_V:
-        raise Abort('HV is ON (%s): stopping' % v)
+    why = hv_problem(v, HV['target'], HV['tol'])
+    if why:
+        raise Abort(why + ': stopping')
     return v
+
+
+def _hv_lab():
+    import hv_lab                       # vmm_monitor_tool/hv_lab.py (banco API, same as the night runs)
+    if hv_lab.LOGF is None:
+        os.makedirs(hv_lab.LOGDIR, exist_ok=True)
+        hv_lab.LOGF = open(os.path.join(hv_lab.LOGDIR, 'hv_lab.log'), 'a')
+    return hv_lab
+
+
+def hv_up(volts):
+    """All six channels (mesh and drift) to `volts` through hv_lab's staged ramp. The caller keeps
+    dict(hv_lab.TARGETS) from BEFORE this call (the operating values) for hv_down. Raises Abort if a
+    channel cannot get there."""
+    hl = _hv_lab()
+    if hl.read_given_up():
+        raise Abort('hv_lab given-up list is not empty (%s): clear it first' % sorted(hl.read_given_up()))
+    for hw, (label, _) in list(hl.TARGETS.items()):
+        hl.TARGETS[hw] = (label, float(volts))         # in place: hv_lab's functions hold this dict
+    hl.log('fast_ratescan: calibration HV, all six channels to %.0f V' % volts)
+    try:
+        hl.ramp_up([0.5, 1.0], 5.0, 60.0, 1.0)
+    except Exception as e:  # noqa: BLE001
+        raise Abort('ramp to %.0f V failed: %s' % (volts, e))
+    ch, _ = hl.state()
+    if not all(hl.at_target(c, volts, HV['tol']) for c in ch.values()):
+        raise Abort('not all six channels at %.0f V after the ramp: %s' % (volts, hl.summary(ch)))
+    log('HV at the calibration point: %s' % hl.summary(ch))
+
+
+def hv_down(oper):
+    """Ramp everything down and put the banco setpoints back to the operating values (power stays
+    off). Never raises: returns a status string."""
+    try:
+        hl = _hv_lab()
+        ok = hl.ramp_down(10.0)
+        for hw, (label, v) in oper.items():
+            try:
+                hl.setp(hw, 'v0', v)
+            except Exception as e:  # noqa: BLE001
+                hl.log('v0 of %s not restored: %s' % (label, e))
+            hl.TARGETS[hw] = (label, v)
+        ch, _ = hl.state()
+        log('HV after the scan (setpoints restored): %s' % hl.summary(ch))
+        return 'HV down' if ok else 'HV RAMP-DOWN INCOMPLETE: check banco'
+    except Exception as e:  # noqa: BLE001
+        log('HV DOWN FAILED: %s' % traceback.format_exc())
+        return 'HV DOWN FAILED (%r): ramp down by hand' % e
 
 
 def links():
@@ -153,7 +226,7 @@ def probe(name, seconds, out_dir, max_mb):
     mb = NP.capture(pcap, seconds, max_mb)
     res = NP.count(pcap) if mb > 0.01 else {'live_s': 0.0, 'hits': {}}
     res.update({'ext': name, 'time': datetime.now().isoformat(timespec='seconds'), 'mb': mb,
-                'seconds_asked': seconds, 'links': L, 'hv': 'not touched by this tool'})
+                'seconds_asked': seconds, 'links': L, 'hv_target_v': HV['target'], 'hv_read': hv_now()})
     with open(os.path.join(out_dir, name[:-4] + '.rates.json'), 'w') as f:
         json.dump(res, f)
     if os.path.exists(pcap):
@@ -216,7 +289,7 @@ def sweep(a, start_ext, chips, out):
             % (r['index'], r['offset'], sum(len(m) for m in masked.values()), sorted(left)))
     for i, off in enumerate(offsets, start=i0):
         t0 = time.time()
-        check_hv()
+        hv_read = check_hv()
         ext, sdt = point_file(start_ext, ref_sdt, off, chips, masked, left)
         path = os.path.join(out, 'files', 'point_%02d.txt' % i)
         ext.write(path, force=True)
@@ -267,7 +340,8 @@ def sweep(a, start_ext, chips, out):
                'chip_total_hz': {str(c): round(tot[c], 1) for c in chips}, 'saturated': saturated,
                'hits': res['hits'], 'live_s': res['live_s'], 'mb': mb, 'links': L, 'recovered': recovered,
                'empty_recovered': empty_recovered,
-               'apply_s': round(t_apply, 1), 'capture_s': round(t_cap, 1), 'ext_file': path}
+               'apply_s': round(t_apply, 1), 'capture_s': round(t_cap, 1), 'ext_file': path,
+               'hv_target_v': HV['target'], 'hv_read': hv_read}
         with open(os.path.join(out, 'point_%02d.json' % i), 'w') as f:
             json.dump(rec, f)
         kept.append(pcap)
@@ -336,8 +410,13 @@ def main():
     ap.add_argument('--no-maps', action='store_true', help='skip both monitor maps (test runs)')
     ap.add_argument('--no-refs', action='store_true', help='skip the reference captures (test runs)')
     ap.add_argument('--restore', default=RESTORE)
+    ap.add_argument('--hv', type=float, default=CALIB_HV_V,
+                    help='detector HV during the scan, all six channels (V, default %.0f); 0 = HV off' % CALIB_HV_V)
+    ap.add_argument('--hv-tol', type=float, default=HV_TOL_V, help='allowed readback deviation (V)')
+    ap.add_argument('--hv-leave', action='store_true', help='leave the HV at --hv at the end (default: ramp down)')
     ap.add_argument('--dry-run', action='store_true')
     a = ap.parse_args()
+    HV.update(target=a.hv, tol=a.hv_tol)
     chips = VT.parse_list(a.chips, 2, VT.N_CHIPS - 1, 'chip')
     a.out_dir = os.path.abspath(a.out_dir)      # the slow-control scripts run in TestBenchCERN/
     os.makedirs(a.out_dir, exist_ok=True)
@@ -351,11 +430,29 @@ def main():
                                                                                      a.seconds, vars(a)))
     if NP.daq_run_active() or NP.capture_active():
         raise SystemExit('a DAQ run or a capture is active: not touching anything')
+    oper = None
+    if a.hv > 0:
+        v0 = hv_now()
+        if hv_problem(v0, a.hv, a.hv_tol) is None:
+            log('HV already at %.0f V on all six channels: %s (left as found at the end)' % (a.hv, v0))
+        elif max(abs(x) for x in v0.values()) > HV_MAX_V:
+            raise SystemExit('HV is on but not at %.0f V (%s): not touching it, set it by hand or ramp down first'
+                             % (a.hv, v0))
+        else:
+            oper = dict(_hv_lab().TARGETS)          # operating values, put back by hv_down
+            log('operating setpoints to restore at the end: %s' % {l: v for l, v in oper.values()})
+            try:
+                hv_up(a.hv)
+            except Abort as e:
+                log('ABORT before the scan: %s' % e)
+                log('ALLDONE status: aborted before the scan (%s) | %s' % (e, hv_down(oper)))
+                return
     log('HV %s' % check_hv())
     log('GUI selection before: %s' % NP.gui('/chip_config/status').get('selected'))
     log('links before: %s' % links())
     json.dump({'args': vars(a), 'start_file': START, 'ref_sdt': {str(c): v for c, v in start_ext.sdt().items()},
-               'start_masks': {str(c): v for c, v in start_ext.channel_bits('sm').items()}},
+               'start_masks': {str(c): v for c, v in start_ext.channel_bits('sm').items()},
+               'hv_target_v': a.hv, 'hv_read_start': hv_now()},
               open(os.path.join(a.out_dir, 'scan_meta.json'), 'w'), indent=1)
     out = a.out_dir
     status, swept = 'ok', False
@@ -399,6 +496,10 @@ def main():
         except BaseException as e:  # noqa: BLE001
             status += ' | restore FAILED: %r' % e
             log('RESTORE FAILED: %s -- press Configure chip in the GUI' % e)
+        if oper is not None and not a.hv_leave:
+            status += ' | ' + hv_down(oper)
+        elif oper is not None:
+            status += ' | HV LEFT at %.0f V (--hv-leave)' % a.hv
         log('ALLDONE status: %s' % status)
 
 
