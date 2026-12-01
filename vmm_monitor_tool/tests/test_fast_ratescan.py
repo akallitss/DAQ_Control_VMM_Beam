@@ -86,3 +86,14 @@ def test_hv_problem_hv_off_mode():
 
 def test_default_calibration_hv_is_200():
     assert FR.CALIB_HV_V == 200.0 and FR.HV['target'] == 200.0
+
+
+def test_bad_chip_state_rule():
+    # chip 4 on 1 Dec after LV on: 7 hot channels, the rest silent -> flagged
+    hot = {str(ch): 1.0e5 for ch in (0, 3, 21, 23, 42, 43, 63)}
+    # chip 6: threshold far above the baseline, 3 channels with a few hits -> not flagged
+    quiet = {'1': 3, '9': 1, '40': 2}
+    normal = {str(ch): 500 for ch in range(60)}
+    bad = FR.bad_chip_states({'4': hot, '6': quiet, '5': normal}, 10.0, [4, 5, 6])
+    assert set(bad) == {4} and '7 channels' in bad[4]
+    assert FR.bad_chip_states({'4': normal}, 10.0, [4]) == {}
