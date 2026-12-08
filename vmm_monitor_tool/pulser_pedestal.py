@@ -17,6 +17,7 @@ pulse. Several phase captures can be merged later with `merge`.
 
     pulser_pedestal.py analyse CAPTURE.pcapng --ext PHASE_FILE.txt --chips 2,3 --out RESULT.json
     pulser_pedestal.py merge P0.json P1.json P2.json --out MERGED.json
+    pulser_pedestal.py summary DIR/*_a*_p*.ped.json --out DIR/summary.json      # per channel + per chip
 
 numpy only; reads pcapng blocks directly (same decoding as
 cosmic_vmm_analysis/neighbor_baseline.py: VM3 payload, 6-byte words from
@@ -27,6 +28,7 @@ over-threshold flag = d2>>14 & 1). Run it under a memory cap on the 8 GB box.
 import argparse
 import json
 import os
+import re
 import struct
 import sys
 
@@ -224,6 +226,103 @@ def merge(paths):
     return out
 
 
+AMP_RE = re.compile(r'_a(\d+)_p(\d)\.ped\.json$')
+
+
+def summary(paths, nmin=500):
+    """Pedestal and noise per channel and per chip from the analysed phase captures of one scenario
+    (files *_a<sdp10>_p<phase>.ped.json, from `analyse`).
+
+    Per channel (same method as the 29 Nov 2026 pedestal run, P2_basket_analysis
+    det2_audit_pedestal_run.py): the neighbour read-outs (roles L and U, at least `nmin` of them in a
+    capture) give at each pulse amplitude an n-weighted mean ADC and robust sigma. The mean contains a
+    small crosstalk proportional to the pulse, so the pedestal is the straight line through the
+    amplitudes taken at amplitude 0 (least squares; with one amplitude only, the plain mean, flagged).
+    Noise = the n-weighted robust sigma (1.4826 x MAD) at the lowest amplitude.
+    Per chip: median pedestal, channel-to-channel spread of the pedestals (rms and robust), median and
+    range of the noise, outlier channels (pedestal more than 5 robust spreads from the chip median,
+    noise more than twice the chip median)."""
+    acc = {}                                       # (chip, ch) -> amp -> [n, sum n*mean, sum n*sigma, sum n*std]
+    used = []
+    for p in paths:
+        m = AMP_RE.search(p)
+        if not m:
+            raise SystemExit('%s: name must end in _a<amplitude>_p<phase>.ped.json' % p)
+        amp = int(m.group(1))
+        with open(p) as f:
+            r = json.load(f)
+        used.append(os.path.basename(p))
+        for c, d in r['chips'].items():
+            for k, x in d['channels'].items():
+                nb = x['nb']
+                if x['role'] not in ('L', 'U') or nb.get('n', 0) < nmin:
+                    continue
+                a = acc.setdefault((int(c), int(k)), {}).setdefault(amp, [0, 0.0, 0.0, 0.0])
+                a[0] += nb['n']
+                a[1] += nb['n'] * nb['mean']
+                a[2] += nb['n'] * nb['sigma_mad']
+                a[3] += nb['n'] * nb['std']
+    rows = []
+    for (c, k), by_amp in sorted(acc.items()):
+        amps = sorted(by_amp)
+        means = [by_amp[a][1] / by_amp[a][0] for a in amps]
+        if len(amps) >= 2:
+            slope, ped = np.polyfit(amps, means, 1)
+        else:
+            slope, ped = float('nan'), means[0]
+        lo = by_amp[amps[0]]
+        hyb, vmm = vmm_trim.hyb_vmm(c)
+        rows.append({'chip': c, 'hyb': hyb, 'vmm': vmm, 'ch': k, 'pedestal_adc': round(float(ped), 2),
+                     'sigma_adc': round(lo[2] / lo[0], 2), 'std_adc': round(lo[3] / lo[0], 2),
+                     'crosstalk_adc_per_dac': round(float(slope), 4) if len(amps) >= 2 else None,
+                     'amplitudes': amps, 'extrapolated': len(amps) >= 2,
+                     'n': int(sum(by_amp[a][0] for a in amps))})
+    chips = {}
+    for c in sorted({r['chip'] for r in rows}):
+        rc = [r for r in rows if r['chip'] == c]
+        ped = np.array([r['pedestal_adc'] for r in rc])
+        sig = np.array([r['sigma_adc'] for r in rc])
+        std = np.array([r['std_adc'] for r in rc])
+        med_p, med_s = float(np.median(ped)), float(np.median(sig))
+        rob = float(1.4826 * np.median(np.abs(ped - med_p)))
+        out_p = [r['ch'] for r in rc if rob > 0 and abs(r['pedestal_adc'] - med_p) > 5 * rob]
+        out_s = [r['ch'] for r in rc if r['sigma_adc'] > 2 * med_s]
+        chips[c] = {'channels_measured': len(rc), 'channels_missing': sorted(set(range(NCH)) - {r['ch'] for r in rc}),
+                    'pedestal_median_adc': round(med_p, 2), 'pedestal_spread_rms_adc': round(float(ped.std()), 2),
+                    'pedestal_spread_robust_adc': round(rob, 2), 'sigma_median_adc': round(med_s, 2),
+                    'sigma_min_adc': round(float(sig.min()), 2), 'sigma_max_adc': round(float(sig.max()), 2),
+                    'rms_median_adc': round(float(np.median(std)), 2), 'rms_min_adc': round(float(std.min()), 2),
+                    'rms_max_adc': round(float(std.max()), 2),
+                    'outliers_pedestal': out_p, 'outliers_sigma': out_s}
+    return {'inputs': used, 'nmin': nmin, 'chips': chips, 'channels': rows}
+
+
+def print_summary(res):
+    print('chip hyb vmm  channels  pedestal   spread rms (robust)   noise rms median (min..max)   robust sigma   outliers')
+    for c, s in res['chips'].items():
+        out = []
+        if s['outliers_pedestal']:
+            out.append('pedestal ch %s' % ','.join(map(str, s['outliers_pedestal'])))
+        if s['outliers_sigma']:
+            out.append('noise ch %s' % ','.join(map(str, s['outliers_sigma'])))
+        hyb, vmm = vmm_trim.hyb_vmm(int(c))
+        print('%4d %3d %3d  %5d/64  %8.1f   %5.2f (%5.2f)          %5.2f (%5.2f..%6.2f)        %5.2f        %s'
+              % (int(c), hyb, vmm, s['channels_measured'], s['pedestal_median_adc'], s['pedestal_spread_rms_adc'],
+                 s['pedestal_spread_robust_adc'], s['rms_median_adc'], s['rms_min_adc'], s['rms_max_adc'],
+                 s['sigma_median_adc'], '; '.join(out) or '-'))
+    print('all values in ADC counts of the 10-bit amplitude (pdo). pedestal = neighbour ADC extrapolated to zero pulse '
+          'amplitude; noise rms = plain standard deviation at the lowest amplitude; robust sigma = 1.4826 x MAD (steps of '
+          '0.74 ADC because the ADC is an integer; the 29 Nov reference numbers use it)')
+
+
+def write_csv(res, path):
+    keys = ['chip', 'hyb', 'vmm', 'ch', 'pedestal_adc', 'sigma_adc', 'std_adc', 'crosstalk_adc_per_dac', 'extrapolated', 'n']
+    with open(path, 'w') as f:
+        f.write(','.join(keys) + '\n')
+        for r in res['channels']:
+            f.write(','.join('' if r[k] is None else str(r[k]) for k in keys) + '\n')
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -237,7 +336,19 @@ def main(argv=None):
     m = sub.add_parser('merge')
     m.add_argument('results', nargs='+')
     m.add_argument('--out', required=True)
+    u = sub.add_parser('summary', help='pedestal and noise per channel and per chip of one scenario')
+    u.add_argument('results', nargs='+', help='the *_a<amp>_p<phase>.ped.json files of the scenario')
+    u.add_argument('--out', required=True, help='JSON output; a .csv with one line per channel is written next to it')
+    u.add_argument('--nmin', type=int, default=500, help='minimum neighbour read-outs per channel and capture')
     a = ap.parse_args(argv)
+    if a.cmd == 'summary':
+        res = summary(a.results, a.nmin)
+        with open(a.out, 'w') as f:
+            json.dump(res, f, indent=1)
+        write_csv(res, os.path.splitext(a.out)[0] + '.csv')
+        print_summary(res)
+        print('wrote', a.out, 'and', os.path.splitext(a.out)[0] + '.csv')
+        return
     if a.cmd == 'analyse':
         res = analyse(a.pcap, a.ext, vmm_trim.parse_list(a.chips, 0, vmm_trim.N_CHIPS - 1, 'chip'), a.mb)
         with open(a.out, 'w') as f:
