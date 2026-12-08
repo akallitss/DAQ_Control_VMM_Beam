@@ -65,6 +65,20 @@ def log(msg):
         LOGF.flush()
 
 
+def explain(msg):
+    """A plain-words line for people new to the VMM (indented under the step it belongs to)."""
+    log('      ' + msg)
+
+
+PLAN = """What this command will do (each step is explained as it happens):
+  1. check that the bench is free and the electronics are powered; read the HV (never changed here);
+  2. write {n} measurement files: your start file with the chip thresholds raised, neighbour read-out on and the
+     test pulser on every third channel ({amps} pulse heights x 3 groups of channels);
+  3. for each file: warm reset + configuration of the chips (through the GUI, watch its "VMM Chip Config" panel),
+     acquisition on, {sec} s of recording, acquisition off, analysis;
+  4. put the chips back to the file that was loaded before, and print the result table."""
+
+
 def file_names(start, user, name, amps):
     """{(amp, phase): file name in config_ext} for the measurement files of one scenario."""
     stem = os.path.basename(start)[:-4] if start.endswith('.txt') else os.path.basename(start)
@@ -122,16 +136,41 @@ def hv_record():
         return {'summary': 'not readable: %s' % e, 'max_vmon_V': None}
 
 
-def apply(name):
+def apply(name, nsettings=None):
     for i in range(1, APPLY_TRIES + 1):
         try:
             NP.select_and_apply(name)
+            try:
+                st = NP.gui('/chip_config/status')
+                wr = ((st.get('warm_reset') or {}).get('last') or {})
+                explain('warm reset: every hybrid restarts its link to the FEC; %s'
+                        % ('all hybrids report "ready" (link status 4)' if wr.get('failed') == 0
+                           else 'result %s' % wr.get('failed')))
+                explain('configuration sent: FEC registers, hybrid registers, then all registers of every VMM%s'
+                        % (' (%d settings from the file on top of the base configuration)' % nsettings if nsettings else ''))
+            except Exception:  # noqa: BLE001 - the explanation is optional
+                pass
             return
         except SystemExit as e:
             if i == APPLY_TRIES:
                 raise SystemExit('Configure chip failed %d times for %s: %s' % (i, name, e))
             log('  Configure chip failed (%s); retry %d/%d in %d s' % (str(e)[:160], i, APPLY_TRIES - 1, APPLY_WAIT_S))
             time.sleep(APPLY_WAIT_S)
+
+
+def capture(pcap, seconds, max_mb):
+    """noise_probe.capture, step by step with explanations."""
+    explain('acquisition ON: the FEC starts sending the hits of all chips to this PC (network card %s)' % NP.IFACE)
+    NP.sc('acq-on')
+    try:
+        explain('recording %d s with dumpcap -> %s' % (seconds, os.path.basename(pcap)))
+        subprocess.run(['dumpcap', '-q', '-i', NP.IFACE, '-a', 'duration:%d' % seconds,
+                        '-a', 'filesize:%d' % (max_mb * 1000), '-w', pcap],
+                       capture_output=True, text=True, timeout=seconds + 60)
+    finally:
+        NP.sc('acq-off')
+        explain('acquisition OFF')
+    return os.path.getsize(pcap) / 1e6 if os.path.exists(pcap) else 0.0
 
 
 def capped(args, mem='4G'):
@@ -172,6 +211,8 @@ def main(argv=None):
     os.makedirs(os.path.join(out, 'files'), exist_ok=True)
     LOGF = open(os.path.join(out, 'log.txt'), 'a')
     log('pedestal_measure: user %s, scenario %s, start %s, chips %s, amplitudes %s' % (user, a.name, start, a.chips, amps))
+    print(PLAN.format(n=3 * len(amps), amps=len(amps), sec=a.seconds), flush=True)
+    log('STEP 1: checks')
 
     # ---- 1. checks
     if NP.daq_run_active() or NP.capture_active():
@@ -188,6 +229,11 @@ def main(argv=None):
         raise SystemExit('LV is not on (or not nominal): switch it on in the GUI (Power -> on), wait 5 minutes, try again')
 
     # ---- 2. files
+    log('STEP 2: measurement files')
+    explain('chip thresholds raised by %d DAC counts: noise alone no longer fires the channels' % a.sdt_up)
+    explain('neighbour read-out ON: when a channel fires, its two neighbours are read too, below threshold')
+    explain('test pulser ON for one channel in three: their neighbours are read at each pulse with no signal of their '
+            'own, so their amplitude = pedestal + noise')
     work = make_files(start_path, chips, amps, a.sdt_up, os.path.join(out, 'files'))
     names = file_names(start, user, a.name, amps)
     clash = [n for n in names.values() if os.path.exists(os.path.join(EXT_DIR, n))]
@@ -210,16 +256,19 @@ def main(argv=None):
             shutil.copy(src, os.path.join(EXT_DIR, names[k]))
             placed.append(names[k])
         # ---- 3. captures
-        for k in sorted(names):
+        log('STEP 3: %d measurements (keep the GUI open: the "VMM Chip Config" panel shows each configuration)' % len(names))
+        for i, k in enumerate(sorted(names), 1):
             n = names[k]
             pcap = os.path.join(out, n[:-4] + '.pcapng')
-            log('amplitude %d, phase %d: Configure chip' % k)
-            apply(n)
-            mb = NP.capture(pcap, a.seconds, a.max_mb)
+            log('measurement %d/%d: pulse height %d, pulsed channels %d,%d,%d,... (phase %d)'
+                % (i, len(names), k[0], k[1], k[1] + 3, k[1] + 6, k[1]))
+            nset = sum(1 for _ in VT.ExtFile.load(work[k]).settings())
+            apply(n, nset)
+            mb = capture(pcap, a.seconds, a.max_mb)
             if mb < EMPTY_MB:
                 log('  EMPTY capture (%.3f MB): the read-out sent nothing; Configure chip again and repeat once' % mb)
                 apply(n)
-                mb = NP.capture(pcap, a.seconds, a.max_mb)
+                mb = capture(pcap, a.seconds, a.max_mb)
                 if mb < EMPTY_MB:
                     raise SystemExit('capture still empty after a new configuration: stopping (tell the stand responsible)')
             log('  captured %.0f MB' % mb)
@@ -228,6 +277,15 @@ def main(argv=None):
                         '--mb', '300', '--out', pcap[:-7] + '.ped.json', '--quiet'])
             if r.returncode != 0:
                 raise SystemExit('analysis failed for %s: %s' % (pcap, (r.stdout + r.stderr)[-500:]))
+            try:
+                with open(pcap[:-7] + '.ped.json') as f:
+                    pj = json.load(f)
+                nb = [x['nb']['n'] for c in pj['chips'].values() for x in c['channels'].values()
+                      if x['role'] in ('L', 'U') and x['nb'].get('n')]
+                explain('analysis: %d hits in %.1f s; each neighbour channel was read about %d times without a signal'
+                        % (pj['hits_total'], pj['live_s'], sorted(nb)[len(nb) // 2] if nb else 0))
+            except Exception:  # noqa: BLE001
+                pass
             if a.delete_pcap:
                 os.remove(pcap)
     finally:
@@ -236,11 +294,15 @@ def main(argv=None):
                 os.remove(os.path.join(EXT_DIR, n))
             except OSError as e:
                 log('could not remove %s from config_ext: %s' % (n, e))
+        if placed:
+            log('STEP 4: cleaning up')
+            explain('measurement files removed from config_ext (copies kept in %s/files)' % out)
         if placed and selected:
             try:
                 NP.gui('/chip_config/select', {'file': selected})
                 if not a.no_restore:
                     log('chips back to the previous GUI file: %s' % selected)
+                    explain('so the thresholds and the test pulser are back to normal for the next user or run')
                     apply(selected)
                 else:
                     log('GUI selection back to %s (chips NOT configured: press Configure chip before a run)' % selected)
@@ -249,6 +311,7 @@ def main(argv=None):
                 traceback.print_exc()
 
     # ---- 4b. summary
+    log('RESULT: per chip, pedestal = neighbour amplitude extrapolated to zero pulse height; noise = its spread')
     peds = [os.path.join(out, names[k][:-4] + '.ped.json') for k in sorted(names)]
     r = capped([PEDESTAL, 'summary'] + peds + ['--out', os.path.join(out, 'summary.json')])
     with open(os.path.join(out, 'summary.txt'), 'w') as f:
