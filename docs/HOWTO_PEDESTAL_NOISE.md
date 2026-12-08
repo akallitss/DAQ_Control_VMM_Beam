@@ -44,10 +44,30 @@ you; it works after you log out and in again.
    ```
 
    It takes about 2 minutes and ends with a table and the word `DONE`.
+
+   **Where the results are saved.** Without anything more, in your own home folder:
+   `~/pedestal/<date>_<time>_NAME/` (only you see it). To save them somewhere else, add `--out-dir` and the
+   folder at the end of the command. Recommended: the shared folder of the bench, so that everybody finds all the
+   measurements in one place (big disk, 350 GB free, writable by the whole basketp2 group, not touched by the
+   cosmic data taking or its automatic clean-up):
+
+   ```bash
+   python3 pedestal_measure.py --ext p2b-config-cern-ext_gain4.5_peaktime200_opt_cosmic_trimmed_Km18_v1_hvm.txt --name NAME --out-dir /local/p2/data/pedestal_tests/NAME
+   ```
+
+   - The folder is created by the command; it must not exist yet (a new `NAME` every time avoids that).
+   - Good habit: start NAME with the date and your initials, for example `20261209_ab_stage1_vmm_only`.
+   - One measurement takes about 0.9 GB, almost all of it the raw data (`*.pcapng`). If you do not need the raw
+     data, add `--delete-pcap` to the command: the results then take a few MB.
+   - To copy results to your PC (from your PC, on the CEA network):
+     `scp -r dedippcy245.extra.cea.fr:/local/p2/data/pedestal_tests/NAME .`
+
 5. To see the result again later:
 
    ```bash
-   cat ~/pedestal/*_NAME/summary.txt
+   cat ~/pedestal/*_NAME/summary.txt                      # if saved in your home folder
+   cat /local/p2/data/pedestal_tests/NAME/summary.txt     # if saved in the shared folder
+   ls /local/p2/data/pedestal_tests                       # all the measurements in the shared folder
    ```
 
    One line per chip: pedestal, spread between its 64 channels, noise; all in ADC counts. The same per channel is in
@@ -201,7 +221,7 @@ A dry run (checks and files only, nothing sent to the chips, 10 s): add `--dry-r
 | `--amps 80,160` | 80,160 | test-pulse amplitudes. Two or more are needed to remove the crosstalk (see below) |
 | `--seconds 2` | 2 | capture time per file (2 s gives a few thousand read-outs per channel) |
 | `--sdt-up 40` | 40 | how much the chip thresholds are raised during the measurement (DAC counts) |
-| `--out-dir DIR` | `~/pedestal/<date>_<time>_<name>` | where the results go |
+| `--out-dir DIR` | `~/pedestal/<date>_<time>_<name>` | where the results go; shared folder of the bench: `/local/p2/data/pedestal_tests/<name>` |
 | `--delete-pcap` | off | delete the raw captures once analysed (saves about 0.9 GB per scenario) |
 | `--no-restore` | off | do not configure the chips back at the end |
 | `--dry-run` | off | checks and files only |
