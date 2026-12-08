@@ -153,7 +153,7 @@ cat /local/p2/setup/hv_control_password.txt
 
 ## Reading the result (details)
 
-Everything is in `~/pedestal/<date>_<time>_<name>/`:
+Everything is in the results folder (`/local/p2/data/pedestal_tests/NAME/` with `--out-dir`, otherwise `~/pedestal/<date>_<time>_NAME/`):
 
 | file | contents |
 |---|---|
