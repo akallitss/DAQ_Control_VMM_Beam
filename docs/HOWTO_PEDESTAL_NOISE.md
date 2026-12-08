@@ -1,129 +1,137 @@
 # How to measure the pedestal and noise of the VMM channels on the cosmic bench
 
 For colleagues who want to measure, on the lab cosmic stand at Saclay, the **pedestal** (baseline), the **noise (rms)**
-and the **channel-to-channel spread** of every VMM channel, in different conditions ("scenarios": gain, peaking time,
-thresholds, HV off or on...). Written 8 Dec 2026. Questions: Alexandra Kallitsopoulou.
+and the **channel-to-channel spread** of every VMM channel, in different conditions: hardware stages (VMM only, with
+cables, with the detector), HV off or on, other chip settings. No VMM experience needed. Written 8 Dec 2026
+(contact: Alexandra Kallitsopoulou).
 
-## In short
+How it works in one sentence: the **DAQ GUI** (a web page) switches the power and the HV, and **one terminal
+command** does the measurement (about 2 minutes) and prints the result. The command never touches HV or LV.
 
-- Use **the GUI** for everything you can see and switch: LV power, HV, which chip configuration is loaded, whether
-  a run is going on.
-- Use **one terminal command** for the measurement itself: `pedestal_measure.py`. The GUI has no pedestal function,
-  and a GUI "run" would create a run number, start the processing chain and not give you pedestals.
-- One scenario = one command = about 4 minutes. The command never switches HV or LV: you set them in the GUI before.
+**Golden rules**
 
-## Before you start (once)
+- One person at a time on the bench, and no cosmic data taking going on.
+- **HV is switched off before LV**, always. Never switch LV off while HV is on.
+- Change **one thing** between two measurements, keep the same chip-settings file (`--ext`), and give every
+  measurement its own `--name`.
+- If something looks wrong: **HV Control -> ALL OFF**, wait until the six channels read below 5 V, then **Power -> off**.
 
-1. **Your account** must be in two groups on the machine `dedippcy245`: `basketp2` (to read and write the
-   configuration files) and `wireshark` (to record the data from the network card). Check with:
+## Part 0. Once, before the first time
+
+In a terminal on the DAQ machine (`dedippcy245`), type:
+
+```bash
+id -nG
+```
+
+Both `basketp2` and `wireshark` must appear in the answer. If one is missing, ask the machine administrator to add
+you; it works after you log out and in again.
+
+## Part A. One measurement (the same for every scenario)
+
+1. Open a web browser on the DAQ machine at **http://localhost:5002** (the DAQ GUI).
+   (From your own PC on the CEA network instead: `ssh -L 15002:localhost:5002 dedippcy245.extra.cea.fr`, then open
+   http://localhost:15002.)
+2. In the GUI, check that **no run** is going on.
+3. **Power** panel: press **on**, then **wait 5 minutes** (the electronics need that time to start). If the power was
+   already on for more than 5 minutes, skip the waiting.
+4. Open a terminal and copy-paste these two lines; replace `NAME` by your label for this measurement (letters,
+   digits, `_`; a new one every time):
 
    ```bash
-   id -nG
+   cd /local/p2/DAQ_Control_VMM_Beam/vmm_monitor_tool
+   python3 pedestal_measure.py --ext p2b-config-cern-ext_gain4.5_peaktime200_opt_cosmic_trimmed_Km18_v1_hvm.txt --name NAME
    ```
 
-   Both words must appear. If one is missing, ask the machine administrator to add you (it takes effect at your
-   next login).
-2. **Tell the stand responsible** when you want to use the bench: only one person can use it at a time, and the
-   cosmic data taking must be stopped.
+   It takes about 2 minutes and ends with a table and the word `DONE`.
+5. To see the result again later:
 
-## Step by step
+   ```bash
+   cat ~/pedestal/*_NAME/summary.txt
+   ```
 
-### 1. Open a terminal and the GUI on the DAQ machine
+   One line per chip: pedestal, spread between its 64 channels, noise; all in ADC counts. The same per channel is in
+   `summary.csv` in the same folder (opens in Excel). **Ignore chip 6** (very noisy channels, see "What to expect").
 
-- At the machine: open a terminal, and in a web browser open `http://localhost:5002` (the DAQ GUI).
-- From your own PC on the CEA network (Kerberos login):
+## Part B. Hardware stages (VMM only, + cables, + detector)
 
-  ```bash
-  ssh -L 15002:localhost:5002 dedippcy245.extra.cea.fr
-  ```
+Each stage is one measurement of Part A with its own name, for example:
 
-  then open `http://localhost:15002` in your browser. (From outside CEA, go through the gateway:
-  `ssh -J daplxa.extra.cea.fr -L 15002:localhost:5002 dedippcy245.extra.cea.fr`.)
-
-If the GUI page does not open, the DAQ services are not running: do not start them yourself, ask the stand
-responsible.
-
-### 2. Check that nobody is taking data
-
-In the GUI, the run status must say that no run is going on. In the terminal:
-
-```bash
-pgrep -a dumpcap || echo "no capture running"
-```
-
-must print `no capture running`.
-
-### 3. Switch the low voltage (LV) on, in the GUI
-
-GUI, **Power** panel, press **on**. Then **wait 5 minutes**: the front-end card (FEC) needs time to boot, and the
-first chip configurations fail before that. Press **measure**: you should read about 12.0 V on the ALINX, 3.3 V and
-2.2 V on the hybrids (2.2 V draws about 12-13 A before the chips are configured).
-
-### 4. Set the high voltage (HV) for your scenario, in the GUI
-
-- **HV off** (simplest, no gas needed): check in the GUI HV panel that all six channels are off and read below 5 V.
-- **HV on**: only with gas flowing and with the agreement of the stand responsible. Use the GUI HV control (limits:
-  drift at most 1000 V, mesh at most 500 V). Example used on 29 Nov: all six channels (mesh and drift) at 200 V =
-  detectors biased, no gas gain, no muon signals.
-
-The measurement command reads the HV at the start and at the end and writes it into the results, but never changes
-it.
-
-### 5. Choose the start file of your scenario
-
-The chip settings come from an **exception file** in
-`/local/p2/testbench/TestBenchCERN/config_ext/` (the same list as the GUI drop-down). Its name tells the gain (mV/fC)
-and the peaking time (ns). List them:
-
-```bash
-ls /local/p2/testbench/TestBenchCERN/config_ext | grep gain4.5
-```
-
-See what a file sets, chip by chip (threshold `sdt`, gain code, peaking-time code, masked channels, trims):
-
-```bash
-python3 /local/p2/DAQ_Control_VMM_Beam/vmm_monitor_tool/vmm_trim.py summary \
-    /local/p2/testbench/TestBenchCERN/config_ext/p2b-config-cern-ext_gain4.5_peaktime200_opt_cosmic_trimmed_Km18_v1_hvm.txt
-```
-
-Files used on 29 Nov (known to work with this method):
-
-| scenario | start file |
+| stage | `--name` |
 |---|---|
-| gain 4.5 mV/fC, 200 ns (the cosmic data-taking setting) | `p2b-config-cern-ext_gain4.5_peaktime200_opt_cosmic_trimmed_Km18_v1_hvm.txt` |
-| gain 3 mV/fC, 200 ns | `p2b-config-cern-ext_gain3.0_peaktime200_opt_cosmic_gscan_hvon10_hvm.txt` |
-| gain 6 mV/fC, 200 ns | `p2b-config-cern-ext_gain6.0_peaktime200_opt_cosmic_gscan_hvon10_hvm.txt` |
+| VMM only | `stage1_vmm_only` |
+| VMM + cables | `stage2_cables` |
+| VMM + cables + detector, HV off | `stage3_detector_hv0` |
+| VMM + cables + detector, HV 200 V (Part C) | `stage4_detector_hv200` |
 
-The command refuses a file that does not set the threshold (`sdt`) of every measured chip.
+Between two stages:
 
-### 6. Dry run (no hardware, 10 seconds)
+1. HV must be off (GUI HV panel: all six channels below 5 V; see Part C to switch it off).
+2. **Power** panel: press **off**.
+3. Change the connections **on the detector side only**. Never unplug the cables between the hybrids and the FEC
+   (the read-out card): a hybrid that is not connected to the FEC cannot be configured and the measurement stops.
+4. **Power** panel: press **on**, wait 5 minutes, run Part A with the next name.
+
+Which chips belong to which detector (to read the tables):
+
+| chips (VMM) | hybrids | detector |
+|---|---|---|
+| 0-1 | 0 | trigger (scintillators), not measured |
+| 2-7 | 1-3 | P2_IN |
+| 8-13 | 4-6 | P2_OUT |
+| 14-19 | 7-9 | P2_MID |
+
+## Part C. HV on and off (GUI tab "HV Control")
+
+This guide uses **200 V on all six channels** (mesh and drift): the detectors are biased but there is no
+amplification, so no muon signals and no discharges disturb the measurement. Other voltages are outside this guide.
+
+**Before switching HV on:** the gas must be flowing through the detectors, and the LV is on (Part A, step 3).
+
+The HV password is in a file on the DAQ machine (readable only by the `basketp2` group; never copy it into a
+document, an e-mail or git):
 
 ```bash
-cd /local/p2/DAQ_Control_VMM_Beam/vmm_monitor_tool
-python3 pedestal_measure.py --ext p2b-config-cern-ext_gain4.5_peaktime200_opt_cosmic_trimmed_Km18_v1_hvm.txt \
-    --name g45_hv0 --dry-run
+cat /local/p2/setup/hv_control_password.txt
 ```
 
-It checks everything, prints the LV and HV it reads, writes the measurement files into
-`~/pedestal/<date>_<time>_g45_hv0/files/`, and stops. Nothing is sent to the chips. (Delete that folder afterwards,
-or give the real measurement another `--name`.)
+**Switch on at 200 V**
 
-### 7. The measurement (about 4 minutes)
+1. GUI, tab **HV Control**. Type the password in the box at the top right, press **Unlock control**.
+2. If a yellow message says a module "front panel is on LOCAL", that module (CAEN N1471) must be set to REMOTE on its
+   front panel first.
+3. For each of the six channels (P2_IN_Drift, P2_IN_Mesh, P2_OUT_Drift, P2_OUT_Mesh, P2_MID_Mesh, P2_MID_Drift):
+   press **Edit**, put **200** in **Vset**, press **Apply changes**, confirm with **OK**.
+4. For each of the six channels press **ON** and confirm. The voltage ramps up slowly (a few V per second).
+5. Wait until all six show **Vmon** = 200 V (within a few V) and a current near 0 µA. Then run Part A with a name
+   that says it, for example `--name stage4_detector_hv200`. The command records the HV it reads at the start and
+   at the end.
 
-```bash
-cd /local/p2/DAQ_Control_VMM_Beam/vmm_monitor_tool
-python3 pedestal_measure.py --ext p2b-config-cern-ext_gain4.5_peaktime200_opt_cosmic_trimmed_Km18_v1_hvm.txt \
-    --name g45_hv0
-```
+**Switch off and put the settings back** (always, when you are done with HV)
 
-What you will see: for each of the 6 measurement files, "Configure chip" (a warm reset and the configuration, about
-20 s; it is retried automatically if the hybrids are not ready yet), a 2 s capture (about 150 MB), its analysis. At
-the end, the table of step 8. Afterwards the chips are configured again with the file that was selected in the GUI
-before, and the measurement files are removed from the GUI drop-down.
+1. **HV Control** tab: press **ALL OFF** and confirm. Wait until the six **Vmon** read below 5 V (about a minute).
+2. Put back the normal setpoints, so the next cosmic data taking starts from the right values: for each channel
+   **Edit -> Vset -> Apply changes**, with these values:
 
-To stop it: `Ctrl+C`. It still cleans up (files removed, chips configured back).
+   | channel | Vset |
+   |---|---|
+   | P2_IN_Drift | 720 |
+   | P2_IN_Mesh | 420 |
+   | P2_OUT_Drift | 730 |
+   | P2_OUT_Mesh | 430 |
+   | P2_MID_Mesh | 430 |
+   | P2_MID_Drift | 730 |
 
-### 8. Read the result
+   (Changing Vset of a channel that is off does not switch it on.)
+3. Press **Lock**.
+
+## Part D. When you are done
+
+1. HV off (Part C, "Switch off"), all six below 5 V.
+2. **Power** panel: press **off**.
+3. Leave the GUI open as it is; do not stop any program on the machine.
+
+## Reading the result (details)
 
 Everything is in `~/pedestal/<date>_<time>_<name>/`:
 
@@ -168,16 +176,20 @@ and the same noise. Two chips are known to look odd:
 
 Anything else far from these values is worth reporting.
 
-### 9. Next scenario
+## Other chip settings (optional)
 
-Change what you want (HV in the GUI, another start file) and run step 7 again with another `--name`. Each scenario
-gets its own folder. Compare `summary.txt` files, or the `summary.csv` files channel by channel.
+All measurements above use the normal setting (gain 4.5 mV/fC, peaking time 200 ns). To measure another setting,
+run Part A with another `--ext` file and a new `--name`. Files tested with this method:
 
-### 10. When you are done (in this order)
+| setting | `--ext` file |
+|---|---|
+| gain 4.5 mV/fC, 200 ns (normal) | `p2b-config-cern-ext_gain4.5_peaktime200_opt_cosmic_trimmed_Km18_v1_hvm.txt` |
+| gain 3 mV/fC, 200 ns | `p2b-config-cern-ext_gain3.0_peaktime200_opt_cosmic_gscan_hvon10_hvm.txt` |
+| gain 6 mV/fC, 200 ns | `p2b-config-cern-ext_gain6.0_peaktime200_opt_cosmic_gscan_hvon10_hvm.txt` |
 
-1. **HV off first** (GUI HV panel), wait until all six channels read below 5 V.
-2. **Then LV off** (GUI Power panel, **off**). Never LV off with HV on.
-3. Tell the stand responsible that the bench is free.
+All files: `ls /local/p2/testbench/TestBenchCERN/config_ext`. What a file sets, chip by chip:
+`python3 /local/p2/DAQ_Control_VMM_Beam/vmm_monitor_tool/vmm_trim.py summary /local/p2/testbench/TestBenchCERN/config_ext/FILE`.
+A dry run (checks and files only, nothing sent to the chips, 10 s): add `--dry-run` to the command of Part A.
 
 ## Options of `pedestal_measure.py`
 
@@ -231,15 +243,16 @@ It configures the chips again through the GUI at the end. It does not give the n
 
 | message | what to do |
 |---|---|
-| `a DAQ run or a capture is going on` | someone is taking data: wait, or ask the stand responsible |
-| `the DAQ GUI does not answer` | the DAQ services are not running: ask the stand responsible |
+| `a DAQ run or a capture is going on` | someone is taking data: wait until it is finished |
+| `the DAQ GUI does not answer` | the DAQ programs are not running on the machine: they must be started by the person in charge of the DAQ; do not start them yourself |
 | `LV is not on` | GUI Power **on**, wait 5 minutes, try again |
 | `Configure chip failed 3 times` | LV was switched on less than 5 minutes ago, or a hybrid is not ready: wait, try again. If it keeps failing: LV off, wait 30 s, LV on, wait 5 minutes |
 | `EMPTY capture` (once) | the read-out sent nothing; the command reconfigures and repeats by itself. Nothing to do |
-| `capture still empty after a new configuration` | stop, tell the stand responsible (we are collecting these cases) |
+| `capture still empty after a new configuration` | Power off, wait 30 s, Power on, wait 5 minutes, run again. Please note the date and time: we collect these cases |
 | `already in config_ext` | an earlier measurement with the same `--name` was stopped hard: use another `--name` |
-| `dumpcap: ... permission denied` | you are not in the `wireshark` group (see "Before you start") |
-| `has no sdt line` | the start file does not set the thresholds: take one of the files of step 5 |
+| `dumpcap: ... permission denied` | you are not in the `wireshark` group (see Part 0) |
+| `has no sdt line` | the start file does not set the thresholds: take one of the files listed under "Other chip settings" |
+| HV Control: `refused` / a channel does not switch on | wrong password, Vset above the limit (mesh 500 V, drift 1000 V), or the module is on LOCAL: see Part C |
 
 ## Words
 
