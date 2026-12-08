@@ -7,6 +7,8 @@ cables, with the detector), HV off or on, other chip settings. No VMM experience
 
 How it works in one sentence: the **DAQ GUI** (a web page) switches the power and the HV, and **one terminal
 command** does the measurement (about 2 minutes) and prints the result. The command never touches HV or LV.
+To learn what happens, read "What happens inside the command" below; to do every step by hand instead (longer, but
+you see everything), follow `HOWTO_PEDESTAL_NOISE_MANUAL.md`.
 
 **Golden rules**
 
@@ -43,7 +45,10 @@ you; it works after you log out and in again.
    python3 pedestal_measure.py --ext p2b-config-cern-ext_gain4.5_peaktime200_opt_cosmic_trimmed_Km18_v1_hvm.txt --name NAME
    ```
 
-   It takes about 2 minutes and ends with a table and the word `DONE`.
+   It takes about 2 minutes and ends with a table and the word `DONE`. While it runs it explains each step in plain
+   words (STEP 1 to 4, see "What happens inside" below). **Keep the GUI open next to the terminal**: its **VMM Chip
+   Config** panel shows each of the 6 configurations live ("Configuring...", then "chip configured ✓" with the file
+   name, or "hybrid(s) NOT ready" if a warm reset failed).
 
    **Where the results are saved.** Without anything more, in your own home folder:
    `~/pedestal/<date>_<time>_NAME/` (only you see it). To save them somewhere else, add `--out-dir` and the
@@ -150,6 +155,54 @@ cat /local/p2/setup/hv_control_password.txt
 1. HV off (Part C, "Switch off"), all six below 5 V.
 2. **Power** panel: press **off**.
 3. Leave the GUI open as it is; do not stop any program on the machine.
+
+## What happens inside the command
+
+You do not have to do any of this yourself; it is here so you know what the command does (and what you see in the
+terminal and in the GUI). To do every step by hand instead, follow `HOWTO_PEDESTAL_NOISE_MANUAL.md`.
+
+**STEP 1, checks.** No run and no recording going on; the GUI answers; the LV reads nominal (12 V, 3.3 V, 2.2 V).
+It reads the six HV channels and writes them into `meta.json`, but never changes them.
+
+**STEP 2, measurement files.** A VMM channel only sends data when its signal goes above the threshold. To see the
+pedestal (the level with no signal) the command makes 6 copies of your start file (`--ext`) with three changes:
+
+- the chip thresholds are raised by 40 DAC counts, so noise alone no longer fires the channels;
+- **neighbour read-out** on: when a channel fires, its two neighbours are read too, below threshold;
+- the **internal test pulser** on for one channel in three (0, 3, 6, ... then 1, 4, 7, ... then 2, 5, 8, ...: the
+  3 "phases"), at 2 pulse heights. The neighbours of a pulsed channel are read at every pulse with no signal of
+  their own: their amplitude is pedestal + noise.
+
+The 6 files are put in `config_ext` (the GUI drop-down) only for the time of the measurement.
+
+**STEP 3, six measurements.** For each file:
+
+1. **Warm reset**: the FEC (the card that collects the data of the 10 hybrids) restarts the data link of every hybrid,
+   without switching the power off. Each hybrid then reports its link status; 4 = ready. A configuration is only
+   sent when all 10 are ready (the command retries up to 3 times, 20 s apart: right after power-on it can take a few
+   minutes).
+2. **Configure**: the base configuration plus the measurement file is sent to the FEC, the hybrids and every VMM
+   register. A VMM forgets its configuration at every power-off, so this is always needed.
+
+   Steps 1 and 2 are exactly what the GUI button **Configure chip** does; the command presses it for you, which is
+   why you see it in the GUI panel.
+3. **Acquisition on**: the FEC starts sending the hits of all chips to the PC over the network.
+4. **Recording**: 2 s of network traffic are saved with `dumpcap` into a `.pcapng` file (about 150 MB).
+5. **Acquisition off**.
+6. **Analysis** of the recording: for every channel, the amplitudes read when it was a neighbour (a few thousand per
+   channel).
+
+If a recording comes back empty (it happens rarely: the read-out sends nothing), the command configures again and
+repeats it once.
+
+**STEP 4, cleaning up.** The 6 files are removed from `config_ext` (copies stay in your results folder), and the
+command presses **Configure chip** again with the file that was selected in the GUI before you started, so the
+thresholds and the pulser are back to normal for the next user or the next cosmic run. This also happens if you
+stop the command with `Ctrl+C`.
+
+**RESULT.** A little of each pulse leaks into the neighbours (crosstalk, proportional to the pulse height): with the
+2 pulse heights the command draws a straight line and takes the value at zero pulse height = the **pedestal**. The
+**noise** is the spread of the neighbour amplitudes around it.
 
 ## Reading the result (details)
 
