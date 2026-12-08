@@ -80,3 +80,60 @@ def test_rate_fit_recovers_sigma():
     assert abs(fit['free']['sigma_mV'] - sigma) < 0.01
     assert abs(fit['free']['d0_mV'] - d0) < 0.05
     assert abs(math.log(fit['free']['f0_Hz'] / f0)) < 0.01
+
+
+def _phase_result(amp, phase, ped, xtalk, sigma, n=1000, chip='2'):
+    """A fake `analyse` result: every L/U channel of the phase reads ped + xtalk*amp with the given noise."""
+    chans = {}
+    for ch, role in pp.roles(pf.pulsed_channels(phase)).items():
+        nb = {'n': n, 'mean': ped(ch) + xtalk * amp, 'std': sigma + 0.3, 'sigma_mad': sigma} if role in 'LU' else {'n': 0}
+        chans[str(ch)] = {'role': role, 'nb': nb}
+    return {'pcap': 'x', 'chips': {chip: {'channels': chans}}}
+
+
+def test_summary_extrapolates_to_zero_amplitude(tmp_path):
+    import json
+    paths = []
+    for amp in (80, 160):
+        for phase in (0, 1, 2):
+            p = tmp_path / ('scen_a%d_p%d.ped.json' % (amp, phase))
+            p.write_text(json.dumps(_phase_result(amp, phase, lambda ch: 40.0 + (ch % 4), 0.02, 3.5)))
+            paths.append(str(p))
+    res = pp.summary(paths)
+    by = {r['ch']: r for r in res['channels']}
+    assert len(by) == 64                                     # every channel is L or U in some phase
+    for ch, r in by.items():
+        assert abs(r['pedestal_adc'] - (40.0 + ch % 4)) < 0.01, ch     # crosstalk removed
+        assert abs(r['crosstalk_adc_per_dac'] - 0.02) < 1e-3 and r['extrapolated']
+        assert r['sigma_adc'] == 3.5 and r['std_adc'] == 3.8
+    s = res['chips'][2]
+    assert s['channels_measured'] == 64 and s['outliers_pedestal'] == [] and s['outliers_sigma'] == []
+    assert abs(s['pedestal_median_adc'] - 41.5) < 0.01 and s['rms_median_adc'] == 3.8
+
+
+def test_summary_flags_outliers_and_skips_low_statistics(tmp_path):
+    import json
+    paths = []
+    for phase in (0, 1, 2):
+        r = _phase_result(80, phase, lambda ch: 200.0 if ch == 7 else 40.0 + (ch % 3), 0.0, 3.0)
+        r['chips']['2']['channels']['20']['nb'] = {'n': 10, 'mean': 40.0, 'std': 3.0, 'sigma_mad': 3.0}   # too few
+        if r['chips']['2']['channels']['30']['role'] in 'LU':
+            r['chips']['2']['channels']['30']['nb']['sigma_mad'] = 9.0
+        p = tmp_path / ('one_a80_p%d.ped.json' % phase)
+        p.write_text(json.dumps(r))
+        paths.append(str(p))
+    res = pp.summary(paths)
+    by = {r['ch']: r for r in res['channels']}
+    assert not by[0]['extrapolated'] and by[0]['crosstalk_adc_per_dac'] is None   # one amplitude: plain mean
+    s = res['chips'][2]
+    assert 7 in s['outliers_pedestal'] and 30 in s['outliers_sigma']
+    assert 20 not in by and 20 in s['channels_missing']       # below --nmin in every capture: not measured
+
+
+def test_summary_needs_amplitude_in_name(tmp_path):
+    import json
+    import pytest
+    p = tmp_path / 'noname.ped.json'
+    p.write_text(json.dumps(_phase_result(80, 0, lambda ch: 40.0, 0.0, 3.0)))
+    with pytest.raises(SystemExit):
+        pp.summary([str(p)])
