@@ -155,6 +155,19 @@ chip hyb vmm  channels  pedestal   spread rms (robust)   noise rms median (min..
 All numbers are in **ADC counts** of the 10-bit amplitude (pdo). A rough conversion measured on two chips in
 November is 0.8-0.9 mV per ADC count; it is not a calibration.
 
+**What to expect** (gain 4.5, 200 ns, HV off; measured on 29 Nov and again on 8 Dec 2026, reference results in
+`/local/home/ak271430/pedestal/20261208_e2e_test/`): pedestals 38-53 ADC per chip, channel spread about 4-7 ADC,
+noise rms about 3-5 ADC. Repeating the measurement gives the same pedestals to 0.1-0.3 ADC (never more than 1 ADC)
+and the same noise. Two chips are known to look odd:
+
+- **Chip 6 (hybrid 3, VMM 0)**: about 11 very noisy channels (noise rms near 90 ADC instead of about 4). Its
+  pedestals are not reproducible (they moved by up to 69 ADC between the two dates): do not use the pedestal numbers
+  of chip 6. This is a property of the chip, not of the method.
+- **Chip 16 (hybrid 8, VMM 0), channels 33 and 53**: always flagged as pedestal outliers (channel 33 has a very high
+  baseline, known since November).
+
+Anything else far from these values is worth reporting.
+
 ### 9. Next scenario
 
 Change what you want (HV in the GUI, another start file) and run step 7 again with another `--name`. Each scenario
