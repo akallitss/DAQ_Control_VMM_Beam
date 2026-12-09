@@ -78,6 +78,11 @@ you; it works after you log out and in again.
    One line per chip: pedestal, spread between its 64 channels, noise; all in ADC counts. The same per channel is in
    `summary.csv` in the same folder (opens in Excel). **Ignore chip 6** (very noisy channels, see "What to expect").
 
+6. Look at the pictures in the same folder (see "Reading the result"): `pedestal_channels.png` (one panel per
+   chip), `pedestal_map.png` (all channels of all chips as colour maps) and `pedestal_diff.png` (your measurement
+   minus the reference of 29 Nov). To open them on the DAQ PC screen: `xdg-open pedestal_channels.png`; from your
+   PC, copy the folder with `scp -r` as in step 4.
+
 ## Part B. Hardware stages (VMM only, + cables, + detector)
 
 Each stage is one measurement of Part A with its own name, for example:
@@ -213,6 +218,9 @@ Everything is in the results folder (`/local/p2/data/pedestal_tests/NAME/` with 
 | `summary.txt` | one line per chip (the table below) |
 | `summary.csv` | one line per channel: chip, hybrid, vmm, channel, pedestal, noise, ... (for Excel, ROOT, pandas) |
 | `summary.json` | the same, plus the per-chip numbers and the outlier lists |
+| `pedestal_channels.png` | one panel per chip: pedestal of each channel (dot) with its noise rms as bar, chip median dashed; red = outlier, x = stuck channel (always the same ADC value), triangle = off the drawn range; grey dots = the reference |
+| `pedestal_map.png` | chip x channel colour maps: pedestal (top) and noise rms (bottom); values off the colour range are written in the cell |
+| `pedestal_diff.png`, `.txt`, `.csv` | your measurement **minus the reference**, per channel (maps, ±3 ADC pedestal, ±1.5 ADC noise) and per chip (`.txt`). Made when a reference exists for the gain of your start file (see below) |
 | `meta.json`, `log.txt` | who, when, start file, HV and LV readings, everything the command did |
 | `*.pcapng`, `*.ped.json` | raw captures and per-capture analysis (keep them, or use `--delete-pcap` next time) |
 
@@ -236,16 +244,26 @@ chip hyb vmm  channels  pedestal   spread rms (robust)   noise rms median (min..
 All numbers are in **ADC counts** of the 10-bit amplitude (pdo). A rough conversion measured on two chips in
 November is 0.8-0.9 mV per ADC count; it is not a calibration.
 
-**What to expect** (gain 4.5, 200 ns, HV off; measured on 29 Nov and again on 8 Dec 2026, reference results in
-`/local/home/ak271430/pedestal/20261208_e2e_test/`): pedestals 38-53 ADC per chip, channel spread about 4-7 ADC,
-noise rms about 3-5 ADC. Repeating the measurement gives the same pedestals to 0.1-0.3 ADC (never more than 1 ADC)
-and the same noise. Two chips are known to look odd:
+**The reference** is the measurement of 29 Nov 2026 in `/local/p2/data/pedestal_tests/reference_20261129/`
+(read its `README.txt`): one folder per setting, `g3_hv0`, `g45_hv0`, `g6_hv0` (gain 3, 4.5, 6; HV off) and
+`g45_hv200` (gain 4.5, all HV at 200 V), each with the same files and pictures as your own results. The command
+compares your result with the folder of the gain written in your start file name, HV off (`--ref` to choose another,
+for example `--ref /local/p2/data/pedestal_tests/reference_20261129/g45_hv200/summary.json` when you measured with
+HV at 200 V; `--ref none` for no comparison).
+
+**What to expect** (gain 4.5, 200 ns, HV off; measured on 29 Nov and again on 8 Dec 2026): pedestals 38-53 ADC per
+chip, channel spread about 4-7 ADC, noise rms about 3-5 ADC. Repeating the measurement gives the same pedestals to
+0.1-0.3 ADC (never more than 1 ADC) and the same noise, so `pedestal_diff.png` should be nearly white except chip 6.
+The pedestal hardly changes with the gain; the noise grows with it (about 2-3 ADC at gain 3, 5-8 at gain 6). HV at
+200 V leaves the pedestal alone and raises the noise by 3-30 % (most on chips 4, 5, 8, 9). Known odd channels:
 
 - **Chip 6 (hybrid 3, VMM 0)**: about 11 very noisy channels (noise rms near 90 ADC instead of about 4). Its
   pedestals are not reproducible (they moved by up to 69 ADC between the two dates): do not use the pedestal numbers
   of chip 6. This is a property of the chip, not of the method.
 - **Chip 16 (hybrid 8, VMM 0), channels 33 and 53**: always flagged as pedestal outliers (channel 33 has a very high
-  baseline, known since November).
+  baseline, ~670 ADC, known since November).
+- **Stuck channels**: chip 2 channel 59 always gives ADC 0 and chip 10 channel 59 always ADC 16 (noise exactly 0);
+  they show as x in `pedestal_channels.png`.
 
 Anything else far from these values is worth reporting.
 
@@ -275,6 +293,7 @@ A dry run (checks and files only, nothing sent to the chips, 10 s): add `--dry-r
 | `--seconds 2` | 2 | capture time per file (2 s gives a few thousand read-outs per channel) |
 | `--sdt-up 40` | 40 | how much the chip thresholds are raised during the measurement (DAC counts) |
 | `--out-dir DIR` | `~/pedestal/<date>_<time>_<name>` | where the results go; shared folder of the bench: `/local/p2/data/pedestal_tests/<name>` |
+| `--ref FILE` | auto | summary.json to compare with; `auto` = the 29 Nov reference of your gain, HV off; `none` = no comparison |
 | `--delete-pcap` | off | delete the raw captures once analysed (saves about 0.9 GB per scenario) |
 | `--no-restore` | off | do not configure the chips back at the end |
 | `--dry-run` | off | checks and files only |
