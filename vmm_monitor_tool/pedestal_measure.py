@@ -18,7 +18,10 @@ Steps, all done here:
   3. for each file: GUI "Configure chip" (warm reset + configuration, retried), acquisition on, 2 s capture
      with dumpcap, acquisition off (same as noise_probe.py; no run number, no logbook entry);
   4. analyses every capture (pulser_pedestal.py analyse, memory-capped) and makes the summary
-     (pulser_pedestal.py summary): summary.txt, summary.json, summary.csv;
+     (pulser_pedestal.py summary): summary.txt, summary.json, summary.csv; then the maps
+     (pedestal_maps.py): pedestal_channels.png, pedestal_map.png and, against the reference
+     measurement of the same gain (29 Nov 2026, HV off; --ref to choose another, --ref none for none),
+     pedestal_diff.png / .txt / .csv;
   5. at the end, ALWAYS: removes its files from config_ext again (copies stay in OUT/files) and
      configures the chips with the file that was selected in the GUI before (--no-restore to skip).
 
@@ -28,7 +31,8 @@ Steps, all done here:
 
 Output folder (default ~/pedestal/<date>_<name>/): meta.json (who, when, start file, HV and LV readings,
 software versions), files/ (the measurement files), *.pcapng (raw captures, ~150 MB each; --delete-pcap),
-*.ped.json (per capture), summary.txt / .json / .csv (the result).
+*.ped.json (per capture), summary.txt / .json / .csv (the result), pedestal_*.png (maps), pedestal_diff.*
+(comparison with the reference).
 Needs: membership of the groups basketp2 (files) and wireshark (captures). One person at a time on the stand.
 """
 
@@ -36,6 +40,7 @@ import argparse
 import getpass
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -51,6 +56,8 @@ import vmm_trim as VT  # noqa: E402
 
 EXT_DIR = os.path.join(NP.BENCH, 'config_ext')
 PEDESTAL = os.path.join(HERE, 'pulser_pedestal.py')
+MAPS = os.path.join(HERE, 'pedestal_maps.py')
+REF_ROOT = '/local/p2/data/pedestal_tests/reference_20261129'   # g3_hv0, g45_hv0, g6_hv0, g45_hv200
 APPLY_TRIES, APPLY_WAIT_S = 3, 20      # 29 Nov: right after LV on, the warm reset fails for 1-5 min
 EMPTY_MB = 0.05                        # a capture this small = the read-out sent nothing (seen 7 times in scans)
 
@@ -192,6 +199,9 @@ def main(argv=None):
     ap.add_argument('--no-restore', action='store_true', help='do not configure the chips with the previous GUI file at the end')
     ap.add_argument('--delete-pcap', action='store_true', help='delete each capture once it is analysed')
     ap.add_argument('--dry-run', action='store_true', help='checks and files only; nothing configured or captured')
+    ap.add_argument('--ref', default='auto',
+                    help='summary.json to compare with; auto = the 29 Nov reference of the gain in the START file '
+                         'name, HV off (%s/g<gain>_hv0); none = no comparison' % REF_ROOT)
     a = ap.parse_args(argv)
 
     if not all(ch.isalnum() or ch in '_-' for ch in a.name):
@@ -323,7 +333,44 @@ def main(argv=None):
     meta.update({'time_end': datetime.now().isoformat(timespec='seconds'), 'hv_after': hv_record()})
     with open(os.path.join(out, 'meta.json'), 'w') as f:
         json.dump(meta, f, indent=1)
-    log('DONE: %s/summary.txt (per chip), summary.csv (per channel)' % out)
+    maps(out, a.name, start, a.ref)
+    log('DONE: %s/summary.txt (per chip), summary.csv (per channel), pedestal_*.png (maps)' % out)
+
+
+def reference_for(start, ref):
+    """The summary.json to compare with: --ref as given, or for 'auto' the 29 Nov reference of the gain
+    written in the START file name (gain3 / gain4.5 / gain6), HV off; None if there is none."""
+    if ref == 'none':
+        return None
+    if ref != 'auto':
+        return os.path.abspath(os.path.expanduser(ref))
+    m = re.search(r'gain(\d+(?:\.\d+)?)', start)
+    if not m:
+        return None
+    gain = ('%g' % float(m.group(1))).replace('.', '')          # gain3.0 -> 3, gain4.5 -> 45
+    path = os.path.join(REF_ROOT, 'g%s_hv0' % gain, 'summary.json')
+    return path if os.path.isfile(path) else None
+
+
+def maps(out, name, start, ref):
+    """Pedestal and noise maps (and the comparison with the reference). A failure here never spoils the
+    measurement: the summary is already written."""
+    explain('pictures of the result: one panel per chip, and chip x channel colour maps')
+    args = [MAPS, os.path.join(out, 'summary.json'), '--label', '%s (%s)' % (name, os.path.basename(out))]
+    r_path = reference_for(start, ref)
+    if r_path:
+        args += ['--ref', r_path, '--ref-label', os.path.basename(os.path.dirname(r_path))]
+        log('comparison with the reference %s' % r_path)
+    else:
+        log('no reference to compare with (--ref %s)' % ref)
+    try:
+        r = capped(args, mem='2G')
+    except Exception as e:  # noqa: BLE001 - the measurement is done; report and go on
+        log('maps not made: %s' % e)
+        return
+    print(r.stdout)
+    if r.returncode != 0:
+        log('maps not made (the summary is fine): %s' % r.stderr[-500:])
 
 
 if __name__ == '__main__':
