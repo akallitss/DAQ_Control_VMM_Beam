@@ -137,6 +137,17 @@ cat /local/p2/setup/hv_control_password.txt
    that says it, for example `--name stage4_detector_hv200`. The command records the HV it reads at the start and
    at the end.
 
+   **Add the HV reference to the command**, so that your result is compared with the 29 Nov measurement at
+   200 V and not with the HV-off one:
+
+   ```bash
+   python3 pedestal_measure.py --ext p2b-config-cern-ext_gain4.5_peaktime200_opt_cosmic_trimmed_Km18_v1_hvm.txt --name NAME --out-dir /local/p2/data/pedestal_tests/NAME --ref /local/p2/data/pedestal_tests/reference_20261129/g45_hv200/summary.json
+   ```
+
+   Without `--ref`, the command compares with the HV-off reference: `pedestal_diff.png` then shows the noise
+   increase that HV itself causes (3-30 %, most on chips 4, 5, 8, 9), not a problem. The 200 V reference exists
+   only at gain 4.5.
+
 **Switch off and put the settings back** (always, when you are done with HV)
 
 1. **HV Control** tab: press **ALL OFF** and confirm. Wait until the six **Vmon** read below 5 V (about a minute).
