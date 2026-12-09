@@ -231,6 +231,19 @@ pulse height 0 = **the pedestal**, and the noise. One line per chip: median pede
 noise, outlier channels. All in ADC counts. Per channel: `$W/summary.csv` (opens in Excel). The meaning of each
 column and the values to expect are in `HOWTO_PEDESTAL_NOISE.md`, "Reading the result". Ignore chip 6.
 
+Then the pictures, compared with the reference of 29 Nov (gain 4.5, HV off; for another gain or HV take the
+matching folder of `/local/p2/data/pedestal_tests/reference_20261129/`, see its `README.txt`):
+
+```bash
+REF=/local/p2/data/pedestal_tests/reference_20261129/g45_hv0/summary.json
+$PY $TOOLS/pedestal_maps.py $W/summary.json --ref $REF --label "$NAME" --ref-label "29 Nov reference"
+ls $W/*.png
+```
+
+`pedestal_channels.png` = one panel per chip (pedestal per channel, noise as bar, grey = reference),
+`pedestal_map.png` = colour maps of all channels, `pedestal_diff.png` = your result minus the reference (nearly
+white = the same), `pedestal_diff.txt` = the same per chip. Open a picture with `xdg-open $W/pedestal_map.png`.
+
 ## Step 9. Clean up (ALWAYS, also after a failure)
 
 9a. Remove your measurement files from `config_ext` (your copies stay in `$W/files`... and the measurement files
