@@ -50,6 +50,23 @@ line to zero pulse height removes it.
 So you will make **6 measurement files** (2 pulse heights x 3 phases), and for each one: warm reset, configure,
 acquisition on, record 2 s, acquisition off, analyse.
 
+**There is no "run" here.** A normal cosmic run (started from the GUI) gets a run number, a logbook entry and its
+data in the run folders. Here you do not start a run: you switch the acquisition on and off yourself and record
+the network traffic with `dumpcap` into one `.pcapng` file per measurement file. The length of each recording is the
+`duration` you give to `dumpcap` (step 7.4); the whole measurement is 6 recordings of 2 s, plus about 15 s per file
+for the warm reset and the configuration.
+
+Where each thing is decided (details in the steps, and all the settings you can change in "Changing the
+measurement" at the end):
+
+| what | where | default |
+|---|---|---|
+| the chip setting you measure (gain, peaking time, trims) | the start file, step 2 (`START`) | gain 4.5, 200 ns |
+| how the chips are set for the measurement (thresholds, pulser, neighbours) | the measurement files, step 6 | +40 DAC, pulse 80 and 160, 3 phases |
+| sending the setting to the chips | step 7.1 + 7.2 (terminal) or **Configure chip** in the GUI | - |
+| how long each recording is | `dumpcap -a duration:...`, step 7.4 | 2 s |
+| how much of each recording is analysed | `--mb` of the analysis, step 7.7 | first 300 MB |
+
 ## Step 1. Power on, check nobody is using the bench
 
 1. Browser on the DAQ machine: **http://localhost:5002** (the DAQ GUI). Check that no run is going on.
@@ -147,9 +164,46 @@ ls config_ext/ | grep _man_$NAME
 - `--sdp10` = pulse height, `--all-phases` = make the 3 phase files `_p0`, `_p1`, `_p2`, `--unmask` = switch on the
   channels the start file had masked (a masked channel gives no data).
 - The `ls` must list 6 files, ending in `_a80_p0.txt` ... `_a160_p2.txt`.
-- Curious? Look at the end of one file: `tail -30 config_ext/${START}_man_${NAME}_a80_p0.txt`. You see the lines
-  that switch on the neighbour read-out (`sng 1`), set the pulse height (`sdp10 80`) and pulse channels 0, 3, 6, ...
-  (`st 1`).
+6c. **What is inside these files** (read this once; you need it to change a measurement or to write a file
+yourself). An exception file is plain text, one setting per line:
+
+```
+Sys 0 Bec 0 Hyb 1 Vmm 0 Reg bank1spi2   Field sng 1      # comment
+             |     |        |                 |   |
+         hybrid   VMM    register          field value
+```
+
+- The chip number used everywhere in this guide is **2 x Hyb + Vmm** (Hyb 1 Vmm 0 = chip 2, Hyb 9 Vmm 1 = chip 19).
+- Lines for one channel have `Reg channel[NN]` (NN = 00..63).
+- Everything after `#` is a comment. Anything not listed in the file keeps the value of the base file.
+
+The fields that matter here:
+
+| field | where | meaning |
+|---|---|---|
+| `sdt` | `bank1spi1` and `bank1spi2` | chip threshold, in DAC counts (about 0.77 mV each). It is split over two registers: value = `bank1spi1` + 64 x `bank1spi2`; the comment shows the total (`# sdt 245`) |
+| `sd` | `channel[NN]` | trim of one channel (lowers its threshold a little) |
+| `sm` | `channel[NN]` | 1 = channel masked (switched off, gives no data) |
+| `sg` | `bank1spi2` | gain code |
+| `sng` | `bank1spi2` | 1 = neighbour read-out on |
+| `sdp10` | `bank1spi1` | test-pulse height, DAC 1..1023 |
+| `st` | `channel[NN]` | 1 = this channel receives the test pulse (on the chip level, `bank1spi2 ... st` is a timing setting of the trigger hybrid, leave it) |
+
+See with your own eyes what steps 6a and 6b changed (`<` = before, `>` = after):
+
+```bash
+diff config_ext/$START.txt $W/files/start_sdt_plus40.txt | head -12
+diff $W/files/start_sdt_plus40.txt config_ext/${START}_man_${NAME}_a80_p0.txt | grep '^>' | head -20
+```
+
+The first shows the thresholds going up (e.g. `sdt 53` / `sdt 3` = 245 becomes `sdt 29` / `sdt 4` = 285, i.e. +40). The
+second shows the added lines: `sng 1`, `sdp10 80` and `st 1` on channels 00, 03, 06, ... of every chip. The masks of
+the start file (`sm 1` lines) are removed by `--unmask`: see them with
+`diff $W/files/start_sdt_plus40.txt config_ext/${START}_man_${NAME}_a80_p0.txt | grep '^<'`.
+
+You may write or edit such a file by hand (with any text editor, then save it in `config_ext/`). **A misspelt
+line is not an error**: the configuration step prints `Ignoring the line and continue parsing` and goes on without
+it. Read the output of step 7.2 when you use a file of your own.
 
 ## Step 7. The 6 measurements
 
@@ -185,13 +239,43 @@ What to look for:
 
 - 7.1 must end with `hybrids not ready: 0`.
 - 7.2 prints `Applying configuration to Fec registers`, `... Hybrid registers`, `... VMM registers`, with the name of
-  your file. An error here usually means the file name is wrong (check with the `ls` of step 6b).
+  your file. It always ends "successfully" for the shell (`echo $?` prints 0 even when something went wrong), so
+  read what it prints: `not accessible; quitting` = the file name is wrong (check with the `ls` of step 6b);
+  `Ignoring the line` = a line of the file was not understood and was skipped.
 - 7.6: a file of only a few hundred bytes means **nothing was received**. Do 7.1 to 7.6 again. If it is empty again:
   go to step 9, then LV off, wait 30 s, LV on, wait 5 minutes, start again from step 3 (and note the date and time:
   we collect these cases).
 - 7.7 shows, for each chip, one line per channel. Column `role`: `P` = pulsed channel, `L` / `U` = lower / upper
   neighbour of a pulsed one. For `L` and `U` channels, `mean` is the pedestal (+ a little crosstalk) and `std` /
   `sig_mad` the noise, in ADC counts. `*` marks channels that the start file had masked.
+- **The proof that the configuration reached the chips** is in 7.7: every `P` channel fires about **10 850 times
+  per second** (the pulser rate) and almost nothing else fires. If the `P` channels show 0 Hz, the pulser setting
+  did not arrive (configuration failed or was not done); if many channels fire at high rates without being `P`, the
+  thresholds were not raised.
+
+**The other way to send a configuration: the GUI.** Instead of 7.1 + 7.2 in the terminal you can use the GUI, panel
+**VMM Chip Config**: choose your file in the drop-down list (it lists every file of `config_ext/`; reload the page
+if your new files are not there yet) and press **Configure chip**. The GUI does the warm reset and the
+configuration (exactly 7.1 + 7.2) and shows `chip configured ✓` with the file name, or `hybrid(s) NOT ready` if the
+warm reset failed (then press it again). Then continue with 7.3 in the terminal. Both ways do the same; the terminal
+shows you more, the GUI is quicker. This is also what `pedestal_measure.py` uses.
+
+**How long to record (7.4).** `dumpcap` stops at whichever limit comes first:
+
+- `-a duration:2` = after 2 seconds;
+- `-a filesize:400000` = when the file reaches about 400 MB (the number is in kB). A safety limit, so a mistake can
+  never fill the disk;
+- `-i enp2s0` = the network card the FEC sends the data to (do not change);
+- `-w FILE` = the output file.
+
+With the pulser on, the FEC sends about **75 MB per second** (2 s = about 150 MB). In 2 s every channel is read out
+about **21 700 times** as a neighbour, so the pedestal of a channel is known statistically to about 0.03 ADC, much
+better than the 0.1-0.3 ADC that it moves between two measurements anyway. **A longer recording does not make
+the result better**; 2 s is enough. If you still want N seconds: change `duration:2` to `duration:N`, make sure the
+size limit is not reached first (`filesize` = at least N x 80 000), and in 7.7 give `--mb` at least N x 80 (the
+analysis reads only the first `--mb` MB of the file; `--mb 0` = all of it). Above about 4 s, try the analysis on
+one file first: if it stops with a memory error, raise `MemoryMax=4G` to `8G`. The acquisition stays on between 7.3
+and 7.5; whatever the FEC sends before `dumpcap` starts or after it stops is simply not recorded.
 
 Then the other 5 files: change the first line to each of these and run the block again:
 
@@ -265,6 +349,23 @@ for the next cosmic run.
 
 9c. When you are completely done: HV off (if it was on, Part C of `HOWTO_PEDESTAL_NOISE.md`), then GUI **Power** ->
 **off**.
+
+## Changing the measurement
+
+Everything you may want to change, where it is, and what to watch out for. Change **one thing at a time** and give
+each measurement a new `NAME`.
+
+| you want to change | where | how | watch out |
+|---|---|---|---|
+| the chip setting measured (gain, peaking time, other trims) | step 2 | `START=` another file of `config_ext/` (without `.txt`). Files: `ls config_ext/`; what a file sets: step 5 | the pictures of step 8 compare with the reference of the same gain: change `REF` to `g3_hv0` or `g6_hv0` |
+| which chips | steps 6a, 6b, 7.7 | `--chips 2-19` -> e.g. `--chips 8-13` (same in all three places) | chips 0-1 (trigger hybrid) are not part of the reference |
+| how far the thresholds are raised | step 6a | `--by 40` | too low and noise makes channels fire by themselves; each such hit also reads out its neighbours and spoils their pedestal. Tested: +40 = no noise hits; +0 = 1.7 million extra read-outs in 10 s on one chip (16 Nov). Values in between were not tested |
+| the pulse heights | step 6b | `--sdp10 80` / `--sdp10 160` and the `_a80` / `_a160` in `--out-prefix` (keep them equal) | at least two heights are needed to remove the crosstalk; with one only, step 8 gives the plain mean (column `extrapolated` = False in `summary.csv`). The file names must end in `_a<height>_p<phase>` for step 8 |
+| which channels are pulsed | step 6b | `--all-phases` makes the 3 phases; `--phase 0` and `--out` make one file | with fewer than 3 phases some channels are never a neighbour and get no pedestal |
+| masked channels | step 6b | `--unmask` (default in this guide) switches them on for the measurement | without it, masked channels give no data and are missing in the result |
+| recording time | step 7.4 | `-a duration:N` (+ `filesize`, `--mb`) | see "How long to record" above: 2 s is enough |
+| the pulse rate (10 850 per second) | not in the exception files | FEC registers `tp_number` / `tp_offset` in the base file | do not change it on the shared bench |
+| HV | GUI, Part C of `HOWTO_PEDESTAL_NOISE.md` | 200 V on all six | compare with `REF=.../reference_20261129/g45_hv200/summary.json` |
 
 ## If it fails
 
