@@ -128,6 +128,7 @@ def point_file(eq_ext, sdt, chips, masked, left, sdt_eq, leave_by=40):
 # ------------------------------------------------------------------------ hardware --
 def hv_ok(mode):
     if mode == 'off':
+        FR.HV.update(target=0)   # fast_ratescan defaults to the 200 V calibration target; 'off' means all six below HV_MAX_V
         FR.check_hv()
         return True, 'off'
     try:
