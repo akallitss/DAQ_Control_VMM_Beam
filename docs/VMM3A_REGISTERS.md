@@ -1,12 +1,12 @@
 # VMM3a registers: every acronym, what it does, what we measured
 
-Written 18 Dec 2026. One place for all the VMM3a register names we meet in the base YAML and the
+Updated 18 December 2026. One place for all the VMM3a register names we meet in the base YAML and the
 exception (ext) files, what each one does in the chip, and the numbers we measured on our chips.
 
 **Where each piece of information comes from.** Every row is marked:
 
 - **[DS]**: the meaning comes from the VMM3a datasheet (G. Iakovidis, *VMM3a, an ASIC for tracking
-  detectors*), as recalled when this file was written. We have **no copy of the datasheet in the repo**, and
+  detectors*), as recalled. We have **no copy of the datasheet in the repo**, and
   the p2basket-sc headers on the box (`/local/p2/deploy/include/p2b/vmmdcs/vmm.h`) list the names
   only, with no descriptions. Check these rows against the datasheet before relying on them. Rows
   marked "?" are uncertain.
@@ -175,43 +175,6 @@ Watch out for two names used twice:
 | `reset1`, `reset2` | Chip reset bits (both set = hard reset) [DS] | 0 | Resets go through the warm-reset script, not these. |
 
 ---
-
-## 8. `bank0spi0..2`: L0 trigger mode (unused)
-
-All 0 in the base, because L0 mode is off (`sL0ena 0`). For reference [DS]:
-
-| Field | Meaning |
-|---|---|
-| `sL0ena` | Enable L0 (triggered) mode. 0 = continuous mode (ours). |
-| `sL0ckinv`, `sL0dckinv`, `sL0cktest` | Clock options of the L0 logic. |
-| `window` | Width of the L0 matching window (in BC). |
-| `offset`, `l0offset` | Latency between a hit and its L0 trigger (in BC). |
-| `rollover` | Value at which the L0 BC counter wraps. |
-| `truncate`, `nskip`, `nskipm_i` | Limits on how many hits are sent per trigger, and how many triggers to skip. |
-
----
-
-## 9. Hybrid and FEC registers (not VMM, but in the same YAML)
-
-| Register | Where | Meaning |
-|---|---|---|
-| `TP_skew`, `TP_width`, `TP_pol`, `TP_disable` | hybrid | Timing, width and polarity of the test-pulse signal the hybrid sends to its two VMMs. |
-| `link_status` | hybrid | Link state: 4 = ready. The warm-reset script counts hybrids below 4 as failed [SW]. |
-| `firmware_version`, `hybrid_id_0..3` | hybrid | Read-only identification. |
-| `tp_number` | FEC | Test pulses per 4096-BC frame: rate = `tp_number` × 10.85 kHz [M]. |
-
-Ext files can set **only** VMM registers (lines with `Vmm`). Hybrid and FEC registers must be changed in the
-base YAML [SW].
-
----
-
-## 10. What the chip cannot tell us
-
-- The VMM configuration is **write-only**. "What is in the chip" = base YAML + the last ext file applied [SW].
-- A monitor measurement rewrites all 70 words (to select the source), so run "Configure chip" before
-  taking data again [SW].
-- `MeasureChannelThreshold` returns 0 in every build. We read the threshold with `MeasureVmmChannel`
-  and `smx 1` instead [SW].
 
 See also: `docs/CODE_MAP.md` (§3.2, bit positions), `docs/config_example/README.md` (ext-file grammar),
 `docs/PER_CHANNEL_THRESHOLDS.md` (trims, blind blocks), `docs/PLAN_PEDESTAL_NOISE.md` (test pulse),
